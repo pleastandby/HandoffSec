@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowBigUp,
   MessageSquare,
@@ -8,17 +8,53 @@ import {
   Search,
   Sparkles,
   BookOpen,
+  BarChart3,
+  X,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from 'recharts';
 import { apiRequest } from '../services/api';
 import type { Complaint } from '../types';
 import { StatusBadge, formatDate } from '../components/Badges';
 
+const BAR_COLORS = ['#155EEF', '#2E74F7', '#4B8BF8', '#6EA3FA', '#7C3AED', '#94B8FB'];
+
+interface CommunityAnalytics {
+  range: string;
+  summary: {
+    totalComplaints: number;
+    resolvedComplaints: number;
+    resolutionRate: number;
+    publicSolvedCount: number;
+  };
+  platformBreakdown: { platform: string; shortName: string; complaints: number }[];
+  topClusters: { cluster: string; count: number }[];
+}
+
 export function CommunityThreads() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<Complaint[]>([]);
+  const [analytics, setAnalytics] = useState<CommunityAnalytics | null>(null);
+  const [range, setRange] = useState<'daily' | 'weekly' | 'monthly'>('monthly');
   const [search, setSearch] = useState('');
   const [cluster, setCluster] = useState('All');
+  const [platformGroup, setPlatformGroup] = useState(searchParams.get('platformGroup') || 'All');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Resolved'>('All');
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiRequest<CommunityAnalytics>(`/api/analytics/community-public?range=${range}`)
+      .then(setAnalytics)
+      .catch(() => {});
+  }, [range]);
 
   const load = async () => {
     setLoading(true);
@@ -26,6 +62,7 @@ export function CommunityThreads() {
       const q = new URLSearchParams({ status: statusFilter });
       if (search.trim()) q.set('search', search.trim());
       if (cluster !== 'All') q.set('cluster', cluster);
+      if (platformGroup !== 'All') q.set('platformGroup', platformGroup);
       const res = await apiRequest<{ items: Complaint[] }>(`/api/complaints/community?${q.toString()}`);
       setItems(res.items || []);
     } finally {
@@ -37,7 +74,7 @@ export function CommunityThreads() {
     const t = setTimeout(load, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, cluster, statusFilter]);
+  }, [search, cluster, platformGroup, statusFilter]);
 
   const clusters = [
     'All',
@@ -47,6 +84,15 @@ export function CommunityThreads() {
     'Account Hacking & Takeover',
     'Phishing Links & Fake Websites',
   ];
+
+  const handleBarClick = (entry: any) => {
+    const group = entry?.platform || entry?.payload?.platform;
+    if (!group) return;
+    const next = platformGroup === group ? 'All' : group;
+    setPlatformGroup(next);
+    if (next === 'All') setSearchParams({});
+    else setSearchParams({ platformGroup: next });
+  };
 
   const handleUpvote = async (e: React.MouseEvent, complaintId: string) => {
     e.preventDefault();
@@ -77,10 +123,10 @@ export function CommunityThreads() {
         <div>
           <h1 className="text-2xl font-bold text-[#172B4D] flex items-center gap-2">
             <BookOpen className="w-6 h-6 text-[#155EEF]" />
-            Community Solved Cases
+            Community Insights & Solved Cases
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Reddit-style anonymized cases with step-by-step resolution guides. Verified users can comment and share helpful tips.
+            Explore anonymized platform-wise trends, read step-by-step resolution guides, and join verified discussions.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -91,7 +137,7 @@ export function CommunityThreads() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search solved issues…"
-              className="pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs w-56 focus:outline-none focus:ring-2 focus:ring-[#155EEF]/20"
+              className="pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs w-52 focus:outline-none focus:ring-2 focus:ring-[#155EEF]/20"
             />
           </div>
           <select
@@ -105,8 +151,126 @@ export function CommunityThreads() {
         </div>
       </div>
 
-      {/* AI Cluster Filter Pills */}
-      <div className="flex flex-wrap gap-2">
+      {/* Platform-wise Anonymized Community Analytics */}
+      <section className="hs-card p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[#172B4D] flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-[#155EEF]" />
+              Platform-wise Community Report Trends
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Anonymized & aggregated counts — click any bar to filter community threads for that platform.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {analytics && (
+              <div className="hidden md:flex items-center gap-2 text-[11px]">
+                <span className="px-2.5 py-1 rounded-full bg-[#F4F8FF] text-[#155EEF] font-semibold border border-blue-100">
+                  {analytics.summary.totalComplaints.toLocaleString()} total reports
+                </span>
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                  {analytics.summary.resolutionRate}% resolved
+                </span>
+              </div>
+            )}
+            <select
+              value={range}
+              onChange={(e) => setRange(e.target.value as any)}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-[#172B4D]"
+            >
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div className="lg:col-span-8 h-[240px] w-full">
+            {!analytics ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">Loading chart…</div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={analytics.platformBreakdown} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis
+                    dataKey="shortName"
+                    tick={{ fill: '#475569', fontSize: 12, fontWeight: 500 }}
+                    axisLine={{ stroke: '#E2E8F0' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: '#64748B', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    allowDecimals={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: '#F4F8FF' }}
+                    contentStyle={{
+                      borderRadius: '10px',
+                      border: '1px solid #CBD5E1',
+                      fontSize: '12px',
+                    }}
+                    formatter={(val: any) => [`${val} reports`, 'Anonymized count']}
+                    labelFormatter={(_label, payload) => payload?.[0]?.payload?.platform || _label}
+                  />
+                  <Bar
+                    dataKey="complaints"
+                    radius={[7, 7, 0, 0]}
+                    maxBarSize={58}
+                    cursor="pointer"
+                    onClick={handleBarClick}
+                  >
+                    {analytics.platformBreakdown.map((entry, idx) => (
+                      <Cell
+                        key={entry.platform}
+                        fill={BAR_COLORS[idx % BAR_COLORS.length]}
+                        opacity={platformGroup === 'All' || platformGroup === entry.platform ? 1 : 0.35}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+
+          <div className="lg:col-span-4 space-y-2">
+            <div className="text-xs font-semibold text-[#172B4D] uppercase tracking-wider mb-1">
+              Top Issue Groups
+            </div>
+            {(analytics?.topClusters || []).slice(0, 5).map((cl) => (
+              <button
+                key={cl.cluster}
+                onClick={() => setCluster(cluster === cl.cluster ? 'All' : cl.cluster)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs border transition-colors ${
+                  cluster === cl.cluster
+                    ? 'bg-blue-50 border-[#155EEF] text-[#155EEF] font-semibold'
+                    : 'bg-[#F4F8FF]/60 border-blue-50 text-[#172B4D] hover:border-blue-200'
+                }`}
+              >
+                <span className="truncate">{cl.cluster}</span>
+                <span className="font-bold tabular-nums shrink-0">{cl.count}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Active filter badges */}
+      <div className="flex flex-wrap items-center gap-2">
+        {platformGroup !== 'All' && (
+          <button
+            onClick={() => {
+              setPlatformGroup('All');
+              setSearchParams({});
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#172B4D] text-white text-xs font-medium"
+          >
+            Platform: {platformGroup} <X className="w-3 h-3" />
+          </button>
+        )}
         {clusters.map((cl) => (
           <button
             key={cl}
@@ -125,7 +289,20 @@ export function CommunityThreads() {
       {loading ? (
         <div className="hs-card p-8 text-center text-sm text-slate-500">Loading community threads…</div>
       ) : items.length === 0 ? (
-        <div className="hs-card p-10 text-center text-sm text-slate-500">No public cases match this filter yet.</div>
+        <div className="hs-card p-10 text-center space-y-2">
+          <p className="text-sm font-medium text-[#172B4D]">No public threads match this filter yet.</p>
+          <button
+            onClick={() => {
+              setPlatformGroup('All');
+              setCluster('All');
+              setSearch('');
+              setSearchParams({});
+            }}
+            className="text-xs font-semibold text-[#155EEF] hover:underline"
+          >
+            Clear filters
+          </button>
+        </div>
       ) : (
         <div className="space-y-3">
           {items.map((c) => {
@@ -136,7 +313,6 @@ export function CommunityThreads() {
                 to={`/complaints/${c.complaintId}`}
                 className="hs-card hs-card-hover p-4 sm:p-5 flex gap-4 items-start block"
               >
-                {/* Reddit-style upvote column */}
                 <button
                   type="button"
                   onClick={(e) => handleUpvote(e, c.complaintId)}

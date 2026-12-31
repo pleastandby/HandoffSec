@@ -13,6 +13,12 @@ import { Complaint } from '../models/Complaint.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
 import { EscalationHistory } from '../models/EscalationHistory.js';
+import { ClusterBatch } from '../models/ClusterBatch.js';
+import {
+  getPendingClusterCandidates,
+  dispatchClusterBatches,
+  checkAndAutoEscalateOverdue,
+} from '../services/clusterEscalationService.js';
 import { SupportDirectory } from '../models/SupportDirectory.js';
 import { User } from '../models/User.js';
 import { DIRECTORY_NOTES } from '../config/directoryData.js';
@@ -306,6 +312,133 @@ router.get('/escalations', requireAuth, requireAdmin, async (_req, res, next) =>
       .limit(50)
       .lean();
     res.json({ items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/escalations/clusters — pending cluster candidates + dispatched/escalated ClusterBatches
+router.get('/escalations/clusters', requireAuth, requireAdmin, async (_req, res, next) => {
+  try {
+    const [pending, batches] = await Promise.all([
+      getPendingClusterCandidates(),
+      ClusterBatch.find().sort({ sentToPlatformAt: -1 }).limit(40).lean(),
+    ]);
+    res.json({ pending, batches });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/escalations/clusters/dispatch — send clustered complaints email to platform authority (48h SLA)
+router.post('/escalations/clusters/dispatch', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const schema = z.object({
+      platform: z.string().max(80).optional(),
+      aiCluster: z.string().max(150).optional(),
+      slaHours: z.number().min(1).max(720).optional(),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid cluster dispatch parameters.' });
+
+    const result = await dispatchClusterBatches({
+      platform: parsed.data.platform || '',
+      aiCluster: parsed.data.aiCluster || '',
+      slaHours: parsed.data.slaHours || 48,
+      actorId: req.user._id,
+      actorName: req.user.name,
+      actorRole: req.user.role,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/escalations/clusters/:batchId/respond — record platform authority response (stops 48h escalation)
+router.post('/escalations/clusters/:batchId/respond', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const note = String(req.body?.note || 'Platform authority acknowledged and responded to cluster digest.').trim();
+    const batch = await ClusterBatch.findOne({ batchId: req.params.batchId });
+    if (!batch) return res.status(404).json({ error: 'Cluster batch not found.' });
+
+    batch.platformResponded = true;
+    batch.platformResponseNote = note;
+    batch.platformRespondedAt = new Date();
+    batch.status = 'Response Received';
+    await batch.save();
+
+    await AuditLog.create({
+      actorId: req.user._id,
+      actorName: req.user.name,
+      actorRole: 'admin',
+      action: 'CLUSTER_RESPONSE_RECORDED',
+      targetType: 'ClusterBatch',
+      targetId: batch.batchId,
+      details: `Platform response logged — 48h auto-escalation stopped. Note: ${note.slice(0, 120)}`,
+    });
+
+    res.json({ batch });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/escalations/clusters/:batchId/hold — manual human intervention (pauses 48h auto-escalation)
+router.post('/escalations/clusters/:batchId/hold', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const batch = await ClusterBatch.findOne({ batchId: req.params.batchId });
+    if (!batch) return res.status(404).json({ error: 'Cluster batch not found.' });
+
+    const hold = req.body?.hold !== undefined ? Boolean(req.body.hold) : !batch.manualHold;
+    const reason = String(req.body?.reason || 'Manual human review in progress').trim();
+
+    batch.manualHold = hold;
+    batch.manualHoldBy = hold ? req.user.name : '';
+    batch.manualHoldReason = hold ? reason : '';
+    if (batch.status !== 'Auto-Escalated to Govt' && batch.status !== 'Response Received') {
+      batch.status = hold ? 'Manual Hold' : 'Awaiting Platform (48h)';
+    }
+    await batch.save();
+
+    await AuditLog.create({
+      actorId: req.user._id,
+      actorName: req.user.name,
+      actorRole: 'admin',
+      action: hold ? 'CLUSTER_MANUAL_HOLD_ON' : 'CLUSTER_MANUAL_HOLD_OFF',
+      targetType: 'ClusterBatch',
+      targetId: batch.batchId,
+      details: hold ? `Paused 48h auto-escalation: ${reason}` : 'Resumed 48h auto-escalation monitoring.',
+    });
+
+    res.json({ batch });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/escalations/clusters/:batchId/force-escalate — simulate 48h elapsed & trigger immediate govt escalation
+router.post('/escalations/clusters/:batchId/force-escalate', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const result = await checkAndAutoEscalateOverdue({
+      forceBatchId: req.params.batchId,
+      actorId: req.user._id,
+      actorName: `${req.user.name} (48h Escalation Trigger)`,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/escalations/clusters/run-check — run overdue 48h check right now
+router.post('/escalations/clusters/run-check', requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const result = await checkAndAutoEscalateOverdue({
+      actorId: req.user._id,
+      actorName: `${req.user.name} (Manual SLA Sweep)`,
+    });
+    res.json(result);
   } catch (err) {
     next(err);
   }

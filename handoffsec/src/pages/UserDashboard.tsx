@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   MessageSquarePlus,
   BookOpen,
@@ -10,11 +10,24 @@ import {
   Clock,
   CheckCircle2,
   Sparkles,
+  BarChart3,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from 'recharts';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../services/api';
 import type { Complaint, SecurityAdvisory } from '../types';
 import { SeverityBadge, StatusBadge, formatDate } from '../components/Badges';
+
+const BAR_COLORS = ['#155EEF', '#2E74F7', '#4B8BF8', '#6EA3FA', '#7C3AED', '#94B8FB'];
 
 interface PublicTrend {
   problem: string;
@@ -22,10 +35,18 @@ interface PublicTrend {
   changePercent: number;
 }
 
+interface PlatformStat {
+  platform: string;
+  shortName: string;
+  complaints: number;
+}
+
 export function UserDashboard() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [trending, setTrending] = useState<PublicTrend[]>([]);
+  const [platforms, setPlatforms] = useState<PlatformStat[]>([]);
   const [advisories, setAdvisories] = useState<SecurityAdvisory[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -33,11 +54,13 @@ export function UserDashboard() {
     Promise.all([
       apiRequest<{ items: Complaint[] }>('/api/complaints?limit=4'),
       apiRequest<{ trending: PublicTrend[] }>('/api/analytics/trending-public'),
+      apiRequest<{ platformBreakdown: PlatformStat[] }>('/api/analytics/community-public?range=monthly'),
       apiRequest<{ advisories: SecurityAdvisory[] }>('/api/advisories'),
     ])
-      .then(([c, t, a]) => {
+      .then(([c, t, p, a]) => {
         setComplaints(c.items || []);
         setTrending(t.trending || []);
+        setPlatforms(p.platformBreakdown || []);
         setAdvisories(a.advisories || []);
       })
       .catch(() => {})
@@ -173,6 +196,53 @@ export function UserDashboard() {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Platform-wise Anonymized Analytics Preview */}
+          <div className="hs-card p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-semibold text-[#172B4D] flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-[#155EEF]" />
+                  Platform-wise Reports (Community View)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Anonymized counts across platforms · Click a bar to explore solved community threads
+                </p>
+              </div>
+              <Link to="/community" className="text-xs font-medium text-[#155EEF] hover:underline shrink-0">
+                Explore community →
+              </Link>
+            </div>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={platforms} margin={{ top: 6, right: 6, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis dataKey="shortName" tick={{ fill: '#475569', fontSize: 11, fontWeight: 500 }} axisLine={{ stroke: '#E2E8F0' }} tickLine={false} />
+                  <YAxis tick={{ fill: '#64748B', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                  <Tooltip
+                    cursor={{ fill: '#F4F8FF' }}
+                    contentStyle={{ borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '12px' }}
+                    formatter={(val: any) => [`${val} reports`, 'Anonymized count']}
+                    labelFormatter={(_l, payload) => payload?.[0]?.payload?.platform || _l}
+                  />
+                  <Bar
+                    dataKey="complaints"
+                    radius={[7, 7, 0, 0]}
+                    maxBarSize={52}
+                    cursor="pointer"
+                    onClick={(entry: any) => {
+                      const group = entry?.platform || entry?.payload?.platform;
+                      if (group) navigate(`/community?platformGroup=${encodeURIComponent(group)}`);
+                    }}
+                  >
+                    {platforms.map((p, idx) => (
+                      <Cell key={p.platform} fill={BAR_COLORS[idx % BAR_COLORS.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
 
           {/* Security Advisories */}

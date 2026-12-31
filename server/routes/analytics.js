@@ -5,7 +5,7 @@ import { requireAuth, requireAdmin } from '../middleware/auth.js';
 
 const router = express.Router();
 
-const ORDERED_GROUPS = ['Meta (Instagram/Facebook)', 'Telegram', 'Google', 'WhatsApp', 'Others'];
+const ORDERED_GROUPS = ['Meta (Instagram/Facebook)', 'Telegram', 'Google', 'WhatsApp', 'Phone / Call / SMS', 'Others'];
 
 function buildDateWindow(range, startDate, endDate) {
   const now = new Date();
@@ -69,6 +69,80 @@ router.get('/trending-public', async (_req, res, next) => {
     }));
 
     res.json({ trending });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/analytics/community-public — Anonymized platform-wise analytics for Users to explore community trends
+router.get('/community-public', async (req, res, next) => {
+  try {
+    const { range = 'monthly' } = req.query;
+    const { start, end } = buildDateWindow(String(range), '', '');
+    const rangeMatch = { createdAt: { $gte: start, $lte: end } };
+
+    const [
+      totalComplaints,
+      resolvedComplaints,
+      publicSolvedCount,
+      allPlatformAgg,
+      rangePlatformAgg,
+      clusterAgg,
+      timelineAgg,
+    ] = await Promise.all([
+      Complaint.countDocuments({}),
+      Complaint.countDocuments({ status: { $in: ['Resolved', 'Closed'] } }),
+      Complaint.countDocuments({ isPublicCase: true, isSensitive: { $ne: true } }),
+      Complaint.aggregate([{ $group: { _id: '$platformGroup', count: { $sum: 1 } } }]),
+      Complaint.aggregate([{ $match: rangeMatch }, { $group: { _id: '$platformGroup', count: { $sum: 1 } } }]),
+      Complaint.aggregate([
+        { $match: { aiCluster: { $ne: '' } } },
+        { $group: { _id: '$aiCluster', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 6 },
+      ]),
+      Complaint.aggregate([
+        { $match: rangeMatch },
+        {
+          $group: {
+            _id: { $dateToString: { format: range === 'daily' ? '%H:00' : '%Y-%m-%d', date: '$createdAt' } },
+            complaints: { $sum: 1 },
+            resolved: { $sum: { $cond: [{ $in: ['$status', ['Resolved', 'Closed']] }, 1, 0] } },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+    ]);
+
+    const useAgg = range === 'monthly' ? allPlatformAgg : rangePlatformAgg;
+    const platMap = Object.fromEntries(useAgg.map((p) => [p._id, p.count]));
+    const platformBreakdown = ORDERED_GROUPS.map((name) => ({
+      platform: name,
+      shortName:
+        name === 'Meta (Instagram/Facebook)'
+          ? 'Meta'
+          : name === 'Phone / Call / SMS'
+          ? 'Calls/SMS'
+          : name,
+      complaints: platMap[name] || 0,
+    }));
+
+    res.json({
+      range,
+      summary: {
+        totalComplaints,
+        resolvedComplaints,
+        resolutionRate: totalComplaints > 0 ? Math.round((resolvedComplaints / totalComplaints) * 100) : 0,
+        publicSolvedCount,
+      },
+      platformBreakdown,
+      topClusters: clusterAgg.map((c) => ({ cluster: c._id, count: c.count })),
+      timeline: timelineAgg.map((t) => ({
+        date: t._id,
+        complaints: t.complaints,
+        resolved: t.resolved,
+      })),
+    });
   } catch (err) {
     next(err);
   }

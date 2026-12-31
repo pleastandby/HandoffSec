@@ -39,7 +39,7 @@ async function findComplaintByParam(idOrCode) {
 // GET /api/complaints/community — anonymized public/resolved cases (Reddit-style hub!)
 router.get('/community', requireAuth, async (req, res, next) => {
   try {
-    const { search = '', cluster = '', status = 'All', sort = 'helpful' } = req.query;
+    const { search = '', cluster = '', platformGroup = '', status = 'All', sort = 'helpful' } = req.query;
     const filter = { isPublicCase: true, isSensitive: { $ne: true } };
 
     if (search) {
@@ -47,6 +47,7 @@ router.get('/community', requireAuth, async (req, res, next) => {
       filter.$or = [{ complaintId: rx }, { title: rx }, { category: rx }, { platform: rx }, { aiCluster: rx }];
     }
     if (cluster && cluster !== 'All') filter.aiCluster = cluster;
+    if (platformGroup && platformGroup !== 'All') filter.platformGroup = platformGroup;
     if (status === 'Resolved') filter.status = { $in: ['Resolved', 'Closed'] };
 
     const sortOpt =

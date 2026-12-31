@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { connectDB } from './config/db.js';
 import { runSeed } from './config/seed.js';
 import { runV2Migration } from './config/migrateV2.js';
+import { startAutoEscalationScheduler } from './services/clusterEscalationService.js';
 import authRoutes from './routes/auth.js';
 import complaintRoutes from './routes/complaints.js';
 import analyticsRoutes from './routes/analytics.js';
@@ -88,6 +89,7 @@ async function start() {
   await connectDB();
   await runSeed();
   await runV2Migration();
+  startAutoEscalationScheduler();
   app.listen(PORT, () => {
     console.log(`[Server] HandoffSec API running at http://localhost:${PORT}`);
   });
