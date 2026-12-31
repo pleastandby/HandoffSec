@@ -248,6 +248,56 @@ export async function resolveAutoMailContact({ category, state = 'Kerala', platf
   return SupportDirectory.findOne({ directoryType: 'government', autoMailEnabled: true }).sort({ rank: 1 }).lean();
 }
 
+async function callGeminiJSON(prompt) {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+
+  const preferred = (process.env.GEMINI_MODEL || 'gemini-3-flash-preview').trim();
+  const candidates = Array.from(new Set([preferred, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-flash-latest']));
+
+  let lastErr = null;
+  for (const model of candidates) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      let res;
+      try {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+          }),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!res.ok) {
+        const body = await res.text();
+        lastErr = new Error(`${model} HTTP ${res.status}: ${body.slice(0, 180)}`);
+        console.warn(`[AI] Gemini model ${model} failed (${res.status}), trying next fallback...`);
+        continue;
+      }
+
+      const d = await res.json();
+      const rawText = d?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      if (!cleaned) continue;
+      const parsed = JSON.parse(cleaned);
+      return { data: parsed, model };
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[AI] Gemini ${model} error:`, err.message);
+    }
+  }
+  if (lastErr) console.warn('[AI] All Gemini models failed, using smart engine:', lastErr.message);
+  return null;
+}
+
 export async function refineDescriptionOnly({ description, platform = '', category = '', title = '' }) {
   const raw = String(description || '').trim();
   const detected = classifyToUnifiedCluster(`${title} ${category} ${raw}`);
@@ -255,45 +305,22 @@ export async function refineDescriptionOnly({ description, platform = '', catego
   const finalCategory = category || detected.category;
   const extractedUrl = extractUrl(raw);
 
-  // Try live LLM if configured
-  if (process.env.GEMINI_API_KEY) {
-    try {
-      const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: `Rewrite this citizen cybercrime complaint description into a clear, factual, formal grievance report preserving EVERY user fact without inventing anything. Return JSON: {"refinedDescription":"...","suggestedTitle":"...","aiSummary":"..."}.\nPlatform: ${finalPlatform}\nCategory: ${finalCategory}\nRaw text: ${raw}`,
-                },
-              ],
-            },
-          ],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
-        }),
-      });
-      if (res.ok) {
-        const d = await res.json();
-        const parsed = JSON.parse(d?.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
-        if (parsed.refinedDescription) {
-          return {
-            mode: 'llm-gemini',
-            refinedDescription: parsed.refinedDescription,
-            suggestedTitle: parsed.suggestedTitle || title,
-            aiSummary: parsed.aiSummary || '',
-            aiCluster: detected.cluster,
-            suggestedPriority: detected.priority,
-            isSensitive: detected.sensitive,
-          };
-        }
-      }
-    } catch {
-      // fall through to smart engine
-    }
+  // Try live Gemini LLM with automatic model fallback
+  const geminiRes = await callGeminiJSON(
+    `Rewrite this citizen cybercrime/digital grievance complaint description into a clear, factual, formal complaint report preserving EVERY user fact without inventing anything. Return STRICT JSON only: {"refinedDescription":"...","suggestedTitle":"...","aiSummary":"..."}.\nPlatform: ${finalPlatform}\nCategory: ${finalCategory}\nRaw text: ${raw}`
+  );
+  if (geminiRes?.data?.refinedDescription) {
+    const parsed = geminiRes.data;
+    return {
+      mode: `llm-gemini (${geminiRes.model})`,
+      refinedDescription: parsed.refinedDescription,
+      suggestedTitle: parsed.suggestedTitle || title || `${finalCategory} reported involving ${finalPlatform}`,
+      aiSummary: parsed.aiSummary || '',
+      aiCluster: detected.cluster,
+      suggestedPriority: detected.priority,
+      isSensitive: detected.sensitive,
+      extractedUrl,
+    };
   }
 
   // Polished deterministic refinement (preserves exact user facts, improves clarity & structure)
@@ -360,7 +387,8 @@ export async function refineComplaintWithAI({ message, conversation = [] }) {
 
   const routedContact = await resolveAutoMailContact({ category: detected.category, platform });
 
-  const assistantReply =
+  // Use live Gemini for conversational reply + follow-up questions if available
+  let assistantReply =
     detected.category === 'Financial scam'
       ? `I'm sorry this happened. Because money may be involved, please call the **National Cyber Helpline at 1930** and file at **cybercrime.gov.in** immediately — I have also opened the 1930 Financial Fraud CTA form on the right and drafted your structured report.`
       : detected.category === 'Sexual harassment'
@@ -373,10 +401,23 @@ export async function refineComplaintWithAI({ message, conversation = [] }) {
             : 'Please try the official self-help steps first; if unresolved, your structured draft is ready to submit.'
         }`;
 
+  let finalFollowUps = followUpQuestions;
+  let finalMode = refined.mode;
+  const chatGemini = await callGeminiJSON(
+    `You are HandoffSec AI, a warm, plain-language cybercrime helpdesk assistant. Respond in STRICT JSON: {"assistantReply":"2-3 empathetic plain-language sentences without jargon","followUpQuestions":["short question 1","short question 2"]}.\nDetected platform: ${platform}\nCategory: ${detected.category}\nCluster: ${detected.cluster}\nUser message: ${combinedUserText}`
+  );
+  if (chatGemini?.data?.assistantReply) {
+    assistantReply = chatGemini.data.assistantReply;
+    if (Array.isArray(chatGemini.data.followUpQuestions) && chatGemini.data.followUpQuestions.length > 0) {
+      finalFollowUps = chatGemini.data.followUpQuestions.slice(0, 2);
+    }
+    finalMode = `llm-gemini (${chatGemini.model})`;
+  }
+
   return {
-    mode: refined.mode,
+    mode: finalMode,
     assistantReply,
-    followUpQuestions,
+    followUpQuestions: finalFollowUps,
     extractedUrl,
     routedContact: routedContact
       ? { name: routedContact.name, email: routedContact.email, officialSource: routedContact.officialSource }
