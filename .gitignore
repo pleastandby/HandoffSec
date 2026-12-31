@@ -1,0 +1,10 @@
+# Comments start with #
+*.log               # Ignore all .log files
+build/              # Ignore a directory and its contents
+/config.local.json  # Anchor to repo root only
+!important.log      # Negate/keep a file (cannot re-include inside an ignored folder)
+.env
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db
